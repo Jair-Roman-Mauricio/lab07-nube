@@ -1,0 +1,108 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >
+  Parte B — Ejercicio 5: Auto Scaling Group integrado al ALB.
+  PRERREQUISITO: El stack 01-infraestructura-base debe estar desplegado.
+
+Parameters:
+  BaseStackName:
+    Type: String
+    Default: lab-lb-base
+    Description: "Nombre del stack base (01-infraestructura-base)"
+
+  KeyPairName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: "Par de claves SSH"
+
+  InstanceType:
+    Type: String
+    Default: t2.micro
+    AllowedValues: [t2.micro, t3.micro, t3.small]
+
+Mappings:
+  RegionAMI:
+    us-east-1:
+      AMI: ami-0230bd60aa48260c8
+    us-east-2:
+      AMI: ami-0cc87e5027adcdca8
+    us-west-2:
+      AMI: ami-0cf2b4e024cdb73c6
+    eu-west-1:
+      AMI: ami-07d9b9ddc6cd8dd30
+    ap-southeast-1:
+      AMI: ami-0df7a207adb9748c7
+
+Resources:
+
+  # ── Launch Template ──────────────────────────────────────────────────────────
+  LaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateName: lt-lab-web
+      LaunchTemplateData:
+        InstanceType: !Ref InstanceType
+        KeyName: !Ref KeyPairName
+        ImageId: !FindInMap [RegionAMI, !Ref 'AWS::Region', AMI]
+        SecurityGroupIds:
+          - Fn::ImportValue: !Sub "${BaseStackName}-SG"
+        UserData:
+          Fn::Base64: |
+            #!/bin/bash
+            dnf update -y
+            dnf install -y httpd
+            systemctl enable --now httpd
+            INSTANCE_ID=$(curl -s http://169.254.169.254/latest/meta-data/instance-id)
+            AZ=$(curl -s http://169.254.169.254/latest/meta-data/placement/availability-zone)
+            cat > /var/www/html/index.html <<EOF
+            <html>
+            <body style="font-family:Arial;text-align:center;padding:40px;background:#f0fdf4;">
+              <h1 style="color:#16a34a;">Servidor Web — Auto Scaling</h1>
+              <p><b>Instance ID:</b> $INSTANCE_ID</p>
+              <p><b>AZ:</b> $AZ</p>
+              <p style="color:#6b7280;">Lanzado por Auto Scaling Group</p>
+            </body>
+            </html>
+            EOF
+
+  # ── Auto Scaling Group ───────────────────────────────────────────────────────
+  AutoScalingGroup:
+    Type: AWS::AutoScaling::AutoScalingGroup
+    Properties:
+      AutoScalingGroupName: asg-lab-web
+      LaunchTemplate:
+        LaunchTemplateId: !Ref LaunchTemplate
+        Version: !GetAtt LaunchTemplate.LatestVersionNumber
+      MinSize: 2
+      MaxSize: 4
+      DesiredCapacity: 2
+      VPCZoneIdentifier:
+        - Fn::ImportValue: !Sub "${BaseStackName}-Subnet1"
+        - Fn::ImportValue: !Sub "${BaseStackName}-Subnet2"
+      TargetGroupARNs:
+        - Fn::ImportValue: !Sub "${BaseStackName}-TG-ARN"
+      HealthCheckType: ELB
+      HealthCheckGracePeriod: 120
+      Tags:
+        - Key: Name
+          Value: asg-web-instance
+          PropagateAtLaunch: true
+
+  # ── Política de escalado: Target Tracking — CPU al 50% ──────────────────────
+  ScalingPolicy:
+    Type: AWS::AutoScaling::ScalingPolicy
+    Properties:
+      AutoScalingGroupName: !Ref AutoScalingGroup
+      PolicyType: TargetTrackingScaling
+      TargetTrackingConfiguration:
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ASGAverageCPUUtilization
+        TargetValue: 50.0
+        DisableScaleIn: false
+
+Outputs:
+  AutoScalingGroupName:
+    Description: "Nombre del Auto Scaling Group"
+    Value: !Ref AutoScalingGroup
+
+  LaunchTemplateName:
+    Description: "Nombre del Launch Template"
+    Value: lt-lab-web
